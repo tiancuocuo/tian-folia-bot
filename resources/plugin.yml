@@ -1,0 +1,16 @@
+name: Tianbot-core
+version: '26.2-1.8'
+main: xyz.ororigin.tianbot.TianBotPlugin
+api-version: '26.2'
+folia-supported: true
+load: STARTUP
+author: OR_origin
+description: carpet的假人功能在folia服务端上的插件移植
+
+permissions:
+  player.admin:
+    description: Player 假人召唤管理权限
+    default: op
+  tianbot.admin:
+    description: TianBot 直接假人召唤管理权限（旧权限名，保留兼容）
+    default: op

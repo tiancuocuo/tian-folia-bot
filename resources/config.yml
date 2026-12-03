@@ -1,0 +1,56 @@
+#Tianbot core 配置文件
+
+# 假人名称前缀
+bot:
+  name-prefix: "[假人]"
+  #定期假人数据保存间隔
+  auto-save-interval-seconds: 300
+  # 管理面板点击调试日志（排查「点了没反应」时开启，稳定后可设为 false）
+  gui-debug: true
+
+database:
+  # SQLite 数据库文件名
+  file: bots.db
+
+# LuckPerms 兼容：假人触发 PlayerJoinEvent 前预加载权限用户，避免 AuthMe 查询离线用户时报警告
+luckperms:
+  enabled: true
+
+# 经济系统（需要 Vault + 任意经济插件，如 CMI / Essentials）
+# 未安装 Vault 时自动跳过收费，假人功能不受影响
+economy:
+  enabled: true
+  # 创建一个假人扣除的金币
+  create-cost: 100
+  # 假人在线每满 1 小时扣除的金币
+  hourly-cost: 6
+  # 计费检查间隔（秒）
+  check-period-seconds: 60
+
+# AuthMe 兼容：假人上线时强制跳过 AuthMe 登录/注册流程（仅在AuthMe存在时生效）
+authme:
+  # 是否启用 AuthMe 兼容（假人上线自动跳过 AuthMe 登录）
+  enabled: true
+  # 未注册的假人是否自动注册并登录
+  auto-register: true
+  # 自动注册使用的密码
+  password: "TianBot_AutoRegister"
+
+# script 模式（动作序列循环执行）
+script:
+  # 单个 tick 内连续执行的即时动作上限。
+  max-burst-per-tick: 128
+
+# 防踢出
+prevent-kicking:
+  # 模式：NEVER（不阻止） / ON_SPAWNING（仅出生保护期） / ALWAYS（始终忽略踢出，含手动 /kick，谨慎使用）
+  mode: ON_SPAWNING
+  # ON_SPAWNING 模式下：出生后多少 tick 内忽略踢出请求
+  spawn-protection-ticks: 20
+  # 命中即"始终忽略"的踢出原因关键字（不区分大小写）。用于拦截无法识别假通道的库（如 PacketEvents）
+  # 在加入瞬间发出的误踢，以及 AuthMe 判定假人未登录时发出的 login.timeout 踢出。
+  # 留空则回退默认关键字。
+  ignore-reasons:
+    - "failed to inject into a channel"
+    - "login timeout"
+    - "登录超时"
