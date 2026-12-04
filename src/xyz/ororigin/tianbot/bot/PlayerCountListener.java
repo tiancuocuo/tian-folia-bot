@@ -18,7 +18,7 @@ public final class PlayerCountListener implements Listener {
       int visibleBots = 0;
 
       for (Bot bot : BotManager.bots()) {
-         if (bot != null && bot.isVisible() && bot.isSpawned()) {
+         if (bot != null && bot.isSpawned()) {
             visibleBots++;
          }
       }

@@ -45,17 +45,22 @@ public final class TianBotPlugin extends JavaPlugin {
       } else {
          this.saveDefaultConfig();
          this.ensureEconomyDefaults();
+         this.ensurePerformanceDefaults();
          scriptMaxBurst = this.getConfig().getInt("script.max-burst-per-tick", 128);
          Bot.setAutoSaveIntervalSeconds(this.getConfig().getLong("bot.auto-save-interval-seconds", 300L));
+         Bot.setViewDistance(this.getConfig().getInt("bot.view-distance", 6));
+         Bot.setAutoRefillIntervalTicks(this.getConfig().getInt("bot.auto-refill-interval-ticks", 4));
          BotNamePrefix.init(this);
          Lang.init(this);
          AuthMeCompat.init(this);
          LuckPermsCompat.init(this);
          EconomyCompat.init(this);
+         xyz.ororigin.tianbot.utils.TabCompat.init(this);
          BotBilling.init(this);
          PreventKickingCompat.init(this);
          this.getServer().getPluginManager().registerEvents(new GhostInfoListener(), this);
          this.getServer().getPluginManager().registerEvents(new PlayerCountListener(), this);
+          xyz.ororigin.tianbot.bot.BotNotificationFilter.init(this);
          xyz.ororigin.tianbot.gui.BotInventoryGui.register(this);
          xyz.ororigin.tianbot.gui.BotManagerGui.register(this);
          xyz.ororigin.tianbot.bot.BotDeathGuard.init(this);
@@ -142,6 +147,38 @@ public final class TianBotPlugin extends JavaPlugin {
       this.getConfig().set("economy.check-period-seconds", 60);
       this.saveConfig();
       this.getLogger().info("已为旧版 config.yml 自动补充 economy 配置段");
+   }
+
+   /** 旧版 config.yml 缺少性能相关配置时自动补齐。 */
+   private void ensurePerformanceDefaults() {
+      java.io.File file = new java.io.File(this.getDataFolder(), "config.yml");
+      org.bukkit.configuration.file.YamlConfiguration raw =
+         org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(file);
+      boolean changed = false;
+      if (!raw.contains("bot.game-mode")) {
+         this.getConfig().set("bot.game-mode", "survival");
+         changed = true;
+      }
+
+      if (!raw.contains("bot.view-distance")) {
+         this.getConfig().set("bot.view-distance", 6);
+         changed = true;
+      }
+
+      if (!raw.contains("bot.auto-refill-interval-ticks")) {
+         this.getConfig().set("bot.auto-refill-interval-ticks", 4);
+         changed = true;
+      }
+
+      if (!raw.contains("bot.max-online-bots")) {
+         this.getConfig().set("bot.max-online-bots", 0);
+         changed = true;
+      }
+
+      if (changed) {
+         this.saveConfig();
+         this.getLogger().info("已为旧版 config.yml 自动补充假人性能配置项");
+      }
    }
 
    private boolean detectFolia() {

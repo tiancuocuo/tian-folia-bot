@@ -235,14 +235,19 @@ public final class BotManagerGui implements Listener {
                 + bot.serverPlayer.getBlockY() + ", " + bot.serverPlayer.getBlockZ());
             info.add("动作: " + actionText(ActionState.of(bot.name())));
         }
-        info.add("在线计费: 每小时 " + formatCost(BotBilling.hourlyCost()) + " 金币");
+        info.add("计费: 召唤时预扣 " + formatCost(BotBilling.hourlyCost())
+            + " 金币，之后每小时预扣 " + formatCost(BotBilling.hourlyCost()) + " 金币");
+        info.add("下线不退已扣费用；余额不足时无法召唤");
         gui.setItem(13, item(null, archive.botName(), Material.PLAYER_HEAD, archive.display(), info));
 
         gui.setItem(20, online
-            ? button("despawn", Material.RED_DYE, "让假人下线", "保留档案，随时可以再次召唤")
+            ? button("despawn", Material.RED_DYE, "让假人下线", "保留档案，随时可以再次召唤",
+                "已扣费用不退")
             : button("summon", Material.EMERALD_BLOCK, "★ 召唤上线 ★",
-                "在您当前位置召唤这个假人", "在线后每小时计费",
-                "假人未上线时，下方功能不可用"));
+                "召唤时预扣 " + formatCost(BotBilling.hourlyCost()) + " 金币",
+                "之后每小时预扣 " + formatCost(BotBilling.hourlyCost()) + " 金币，下线不退",
+                "金币不足 " + formatCost(BotBilling.hourlyCost()) + " 时无法召唤",
+                "未上线时，下方功能不可用"));
 
         gui.setItem(22, online
             ? button("teleport", Material.ENDER_PEARL, "传送到我身边", "把假人移动到您的当前位置")
@@ -839,13 +844,24 @@ public final class BotManagerGui implements Listener {
             return;
         }
 
+        double cost = BotBilling.hourlyCost();
+        UUID owner = archive.owner();
+        if (!BotBilling.chargeSpawn(owner)) {
+            viewer.sendPlainMessage("金币不足 " + formatCost(cost) + "，无法召唤假人（当前余额 "
+                + formatCost(owner == null ? 0 : EconomyCompat.balance(Bukkit.getOfflinePlayer(owner))) + "）");
+            return;
+        }
+
         TianBotPlugin.getApi().spawnBotAt(archive.botName(), viewer.getLocation())
             .whenComplete((handle, error) -> runOnViewer(viewer, () -> {
                 if (error != null) {
-                    viewer.sendPlainMessage("召唤失败: " + error.getMessage());
+                    BotBilling.refundSpawn(owner);
+                    viewer.sendPlainMessage("召唤失败: " + error.getMessage()
+                        + "（已退还 " + formatCost(cost) + " 金币）");
                 } else {
-                    viewer.sendPlainMessage("假人 " + archive.display() + " 已上线，每小时计费 "
-                        + formatCost(BotBilling.hourlyCost()) + " 金币");
+                    BotBilling.markOnline(archive.botName());
+                    viewer.sendPlainMessage("假人 " + archive.display() + " 已上线，已预扣 "
+                        + formatCost(cost) + " 金币（下线不退），之后每小时预扣 " + formatCost(cost) + " 金币");
                 }
 
                 Archive latest = archiveOf(holder.botName);
@@ -865,7 +881,7 @@ public final class BotManagerGui implements Listener {
         TianBotPlugin.getApi().stopBot(archive.botName()).whenComplete((unused, error) ->
             runOnViewer(viewer, () -> {
                 BotBilling.forget(archive.botName());
-                report(viewer, error, "假人已下线，档案保留", "下线失败");
+                report(viewer, error, "假人已下线，档案保留（已扣费用不退）", "下线失败");
                 Archive latest = archiveOf(holder.botName);
                 if (latest == null) {
                     openList(viewer, holder.listPage, holder.filter);
@@ -936,6 +952,8 @@ public final class BotManagerGui implements Listener {
             + (EconomyCompat.isAvailable() ? "（当前余额 " + formatCost(EconomyCompat.balance(viewer)) + "）" : "（未接入经济系统，本次免费）"));
         viewer.sendPlainMessage("请在聊天栏输入假人名字（最长 " + BotNamePrefix.maxDisplayNameLength()
             + " 个字符，仅限字母/数字/下划线），输入 stop 取消");
+        viewer.sendPlainMessage("创建只保存档案；召唤时预扣 " + formatCost(BotBilling.hourlyCost())
+            + " 金币，之后每小时预扣 " + formatCost(BotBilling.hourlyCost()) + " 金币，下线不退");
     }
 
     private static void beginChat(Player viewer, Bot bot, InputKind kind) {
@@ -991,8 +1009,9 @@ public final class BotManagerGui implements Listener {
         TainBotAdminCommand.setOwner(viewer.getUniqueId(), realName);
         viewer.sendPlainMessage("假人 " + name + " 创建成功，已扣除 " + formatCost(cost)
             + " 金币，档案已保存到列表");
-        viewer.sendPlainMessage("点击「召唤上线」即可让它出现，在线每小时 " + formatCost(BotBilling.hourlyCost())
-            + " 金币");
+        viewer.sendPlainMessage("点击「召唤上线」即可让它出现，召唤时预扣 "
+            + formatCost(BotBilling.hourlyCost()) + " 金币，之后每小时预扣 "
+            + formatCost(BotBilling.hourlyCost()) + " 金币，下线不退");
 
         Archive archive = archiveOf(realName);
         if (archive == null) {

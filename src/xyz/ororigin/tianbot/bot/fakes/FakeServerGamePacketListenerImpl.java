@@ -32,6 +32,19 @@ public class FakeServerGamePacketListenerImpl extends ServerGamePacketListenerIm
 
    public FakeServerGamePacketListenerImpl(MinecraftServer server, Connection connection, ServerPlayer player, CommonListenerCookie cookie) {
       super(server, connection, player, cookie);
+      // 修复：假人没有真实客户端，永远不会发送 ServerboundPlayerLoadedPacket，
+      // 导致 hasClientLoaded() 长期为 false；而 26.3 的 ServerPlayer.isInvulnerableTo
+      // 会因 !hasClientLoaded() 直接判定为「免疫伤害」，于是玩家攻击假人没有伤害。
+      // 这里把假连接标记为「客户端已加载」，使假人恢复可被伤害。
+      try {
+         this.markClientLoaded();
+      } catch (Throwable ignored) {
+      }
+   }
+
+   @Override
+   public boolean hasClientLoaded() {
+      return true;
    }
 
    public void disconnect(DisconnectionDetails details) {

@@ -54,6 +54,16 @@ public class TianBotServiceImpl implements TianBotApi {
        if (!BotNameArgumentType.isValidName(name)) {
           return CompletableFuture.failedFuture(new IllegalArgumentException(Lang.t("command.spawn.name-too-long", "max", 16)));
        } else {
+          int maxOnline = TianBotPlugin.instance.getConfig().getInt("bot.max-online-bots", 0);
+          if (maxOnline > 0) {
+             long online = BotManager.bots().stream().filter(Bot::isSpawned).count();
+             if (online >= maxOnline) {
+                return CompletableFuture.failedFuture(
+                   new IllegalStateException("在线假人已达上限 " + maxOnline + "，请稍后再试")
+                );
+             }
+          }
+
           if (location != null && location.getWorld() == null) {
              return CompletableFuture.failedFuture(new IllegalArgumentException("Spawn location world is null"));
           }

@@ -22,6 +22,7 @@ public final class LuckPermsCompat {
     private static volatile boolean available;
     private static volatile Object userManager;
     private static volatile Method loadUserMethod;
+    private static volatile Method fallbackLoadMethod;
     private static volatile boolean loadUserAcceptsName;
     /** Warning categories already logged; each kind of warning is logged once per plugin lifetime. */
     private static final Set<String> WARNED_CATEGORIES = ConcurrentHashMap.newKeySet();
@@ -80,8 +81,30 @@ public final class LuckPermsCompat {
                 result.complete(rawFuture != null);
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
-            warn("LuckPerms user load failed: " + error);
-            result.complete(false);
+            Throwable cause = error;
+            if (error instanceof java.lang.reflect.InvocationTargetException invocation
+                && invocation.getCause() != null) {
+                cause = invocation.getCause();
+            }
+
+            warn("LuckPerms user load failed (" + cause.getClass().getSimpleName() + "): " + cause.getMessage());
+
+            // 带名字加载失败（例如名字含非法字符）时，退回按 UUID 加载，至少让权限数据可用。
+            if (loadUserAcceptsName && fallbackLoadMethod != null) {
+                try {
+                    Object fallback = fallbackLoadMethod.invoke(userManager, uuid);
+                    if (fallback instanceof CompletableFuture<?> future) {
+                        future.orTimeout(LOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS).whenComplete((user, ignored) ->
+                            result.complete(user != null));
+                    } else {
+                        result.complete(fallback != null);
+                    }
+                } catch (ReflectiveOperationException | RuntimeException fallbackError) {
+                    result.complete(false);
+                }
+            } else {
+                result.complete(false);
+            }
         }
 
         return result;
@@ -105,16 +128,18 @@ public final class LuckPermsCompat {
             Object manager = apiClass.getMethod("getUserManager").invoke(api);
             Method loadMethod;
             boolean acceptsName;
+            Method noNameMethod = userManagerClass.getMethod("loadUser", UUID.class);
             try {
                 loadMethod = userManagerClass.getMethod("loadUser", UUID.class, String.class);
                 acceptsName = true;
             } catch (NoSuchMethodException ignored) {
-                loadMethod = userManagerClass.getMethod("loadUser", UUID.class);
+                loadMethod = noNameMethod;
                 acceptsName = false;
             }
 
             userManager = manager;
             loadUserMethod = loadMethod;
+            fallbackLoadMethod = noNameMethod;
             loadUserAcceptsName = acceptsName;
             available = true;
             TianBotPlugin.instance.getLogger().info(Lang.get("log.luckperms-compat-enabled"));
@@ -146,6 +171,7 @@ public final class LuckPermsCompat {
         available = false;
         userManager = null;
         loadUserMethod = null;
+        fallbackLoadMethod = null;
         loadUserAcceptsName = false;
         WARNED_CATEGORIES.clear();
     }

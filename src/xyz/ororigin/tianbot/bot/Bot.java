@@ -112,6 +112,8 @@ public class Bot implements BotHandle {
    public final ActionHandler actions = new ActionHandler(this);
    private boolean firstPhysicsTick = true;
    public boolean chunkLoaderActive = false;
+   private int autoRefillTickCounter = 0;
+   private int unlistRefreshCounter = 0;
    public int loaderGraceTicks = 20;
    public boolean visible;
    public boolean worldAdded = false;
@@ -125,6 +127,18 @@ public class Bot implements BotHandle {
    public static final long DEFAULT_AUTO_SAVE_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(5L);
    private static final long AUTO_SAVE_JITTER_NANOS = TimeUnit.SECONDS.toNanos(30L);
    public static volatile long autoSaveIntervalNanos = DEFAULT_AUTO_SAVE_INTERVAL_NANOS;
+   /** 假人的区块加载半径。真实玩家默认跟随服务端 view-distance，假人没必要看那么远。 */
+   public static volatile int viewDistance = 6;
+   /** 自动补货检查间隔（tick）。空手挂机时每 tick 扫背包 36 格，降频能明显省 CPU。 */
+   public static volatile int autoRefillIntervalTicks = 4;
+
+   public static void setViewDistance(int distance) {
+      viewDistance = Math.max(2, Math.min(32, distance));
+   }
+
+   public static void setAutoRefillIntervalTicks(int ticks) {
+      autoRefillIntervalTicks = Math.max(1, Math.min(40, ticks));
+   }
    private volatile long lastSaveNanos = -1L;
 
    public static void setAutoSaveIntervalSeconds(long seconds) {
@@ -350,7 +364,24 @@ public class Bot implements BotHandle {
                   TianBotPlugin.instance.getLogger().severe(Lang.t("log.bot-name-register-failed-detail", "reason", var11));
                }
             } else {
+               // 关键：ghost 假人也必须进入 players，否则 Paper 的实体追踪/玩家同步不会把它
+               // 推送给其他客户端，玩家看不到、也攻击不到它。
+               // listed = false 让客户端 Tab 列表里不显示这个玩家。
+               playerList.getPlayers().add(this.serverPlayer);
                playerList.getPlayersByUUID().put(this.serverPlayer.getUUID(), this.serverPlayer);
+               if (!markNotListed()) {
+                  LOGGER.warn("{}[BOT] listed field not found, bot may appear in tab list", this.name());
+               }
+
+               try {
+                  Field byName = PlayerList.class.getDeclaredField("playersByName");
+                  byName.setAccessible(true);
+                  Map<String, ServerPlayer> playersByName = (Map<String, ServerPlayer>)byName.get(playerList);
+                  playersByName.put(this.serverPlayer.getScoreboardName().toLowerCase(Locale.ROOT), this.serverPlayer);
+               } catch (ReflectiveOperationException var12) {
+                  TianBotPlugin.instance.getLogger().severe(Lang.get("log.bot-name-register-failed"));
+                  TianBotPlugin.instance.getLogger().severe(Lang.t("log.bot-name-register-failed-detail", "reason", var12));
+               }
             }
 
             this.serverPlayer.suppressTrackerForLogin = true;
@@ -358,13 +389,56 @@ public class Bot implements BotHandle {
             level.addNewPlayer(this.serverPlayer);
             level.getCurrentWorldData().addConnection(this.serverPlayer);
             this.worldAdded = true;
+            try {
+                // 假人不需要和真实玩家一样大的视野：降低区块加载半径能显著省内存和 IO。
+                this.serverPlayer.getBukkitEntity().setViewDistance(viewDistance);
+            } catch (Throwable ignored) {
+            }
             this.minecraftServer.getCustomBossEvents().onPlayerConnect(this.serverPlayer);
             this.serverPlayer.initInventoryMenu();
             this.serverPlayer.setHealth(20.0F);
+            try {
+               // 清掉出生保护（spawnInvulnerableTime），否则刚召唤的假人短时间内免伤。
+               for (Class<?> type = this.serverPlayer.getClass(); type != null; type = type.getSuperclass()) {
+                  try {
+                     java.lang.reflect.Field f = type.getDeclaredField("spawnInvulnerableTime");
+                     f.setAccessible(true);
+                     f.setInt(this.serverPlayer, 0);
+                     break;
+                  } catch (NoSuchFieldException ignored) {
+                  }
+               }
+            } catch (Throwable ignored) {
+            }
+            try {
+                // 假人必须能被攻击：创造/旁观模式在服务端免伤，怪物也不会仇恨旁观者。
+                net.minecraft.world.level.GameType mode = configuredGameMode();
+                this.serverPlayer.setGameMode(mode);
+                CraftPlayer bukkitPlayer = this.serverPlayer.getBukkitEntity();
+                if (mode != net.minecraft.world.level.GameType.CREATIVE
+                    && mode != net.minecraft.world.level.GameType.SPECTATOR) {
+                    // setGameMode 在模式未变化时会直接返回，不会刷新 abilities，
+                    // 所以这里强制清掉创造模式遗留的免伤/飞行标记。
+                    clearInvulnerableAbilities(bukkitPlayer);
+                }
+
+                LOGGER.info("{}[BOT] game mode = {} (abilities cleared, damage enabled)", this.name(), mode);
+            } catch (Throwable error) {
+                LOGGER.warn("{}[BOT] failed to apply game mode", this.name(), error);
+            }
             CraftPlayer bukkitPlayer = this.serverPlayer.getBukkitEntity();
             PlayerJoinEvent playerJoinEvent = new PlayerJoinEvent(bukkitPlayer, PaperAdventure.asAdventure(component));
             ((CraftServer)Bukkit.getServer()).getPluginManager().callEvent(playerJoinEvent);
             AuthMeCompat.forceSkipLogin(bukkitPlayer);
+            try {
+                // TAB 插件自己维护玩家列表，ghost 假人也会被加进去，这里延迟两 tick 再移除。
+                bukkitPlayer.getScheduler().runDelayed(TianBotPlugin.instance,
+                    task -> {
+                       xyz.ororigin.tianbot.utils.TabCompat.hide(this.name());
+                       xyz.ororigin.tianbot.utils.TabCompat.forceRemove(this.name());
+                    }, null, 2L);
+            } catch (Throwable ignored) {
+            }
             net.kyori.adventure.text.Component jm = playerJoinEvent.joinMessage();
             if (this.visible && jm != null && !jm.equals(net.kyori.adventure.text.Component.empty())) {
                playerList.broadcastSystemMessage(PaperAdventure.asVanilla(jm), false);
@@ -384,6 +458,10 @@ public class Bot implements BotHandle {
             }
 
             this.serverPlayer.sentListPacket = true;
+            if (!this.visible) {
+               xyz.ororigin.tianbot.utils.TabCompat.forceRemoveUuid(this.serverPlayer.getUUID());
+               this.refreshUnlisted();
+            }
             this.serverPlayer.suppressTrackerForLogin = false;
             this.serverPlayer.level().getChunkSource().addEntity(this.serverPlayer);
             this.chunkLoaderActive = this.serverPlayer.moonrise$getChunkLoader() != null;
@@ -472,17 +550,132 @@ public class Bot implements BotHandle {
       }
    }
 
-   private void tickInvulnerableTime() {
-      java.lang.reflect.Field field = ENTITY_INVULNERABLE_TIME;
+   /** 清掉创造模式遗留的能力位，保证假人可被伤害。 */
+   private void clearInvulnerableAbilities(CraftPlayer bukkitPlayer) {
+      try {
+         bukkitPlayer.setAllowFlight(false);
+         bukkitPlayer.setFlying(false);
+         bukkitPlayer.setInvulnerable(false);
+      } catch (Throwable ignored) {
+      }
+
+      try {
+         java.lang.reflect.Field abilitiesField = null;
+         for (Class<?> type = this.serverPlayer.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+               abilitiesField = type.getDeclaredField("abilities");
+               break;
+            } catch (NoSuchFieldException ignored) {
+            }
+         }
+
+         if (abilitiesField == null) {
+            return;
+         }
+
+         abilitiesField.setAccessible(true);
+         Object abilities = abilitiesField.get(this.serverPlayer);
+         if (abilities == null) {
+            return;
+         }
+
+         for (String name : new String[]{"invulnerable", "instabuild", "mayfly", "flying"}) {
+            try {
+               java.lang.reflect.Field field = abilities.getClass().getDeclaredField(name);
+               field.setAccessible(true);
+               field.setBoolean(abilities, false);
+            } catch (Throwable ignored) {
+            }
+         }
+
+         this.serverPlayer.onUpdateAbilities();
+      } catch (Throwable ignored) {
+      }
+   }
+
+   /** 把假人标记为「不在 Tab 列表」，但仍留在 PlayerList 里以保证实体同步。 */
+   private boolean markNotListed() {
+      try {
+         for (Class<?> type = this.serverPlayer.getClass(); type != null; type = type.getSuperclass()) {
+            for (java.lang.reflect.Field field : type.getDeclaredFields()) {
+               if (field.getType() != boolean.class) {
+                  continue;
+               }
+
+               String name = field.getName();
+               if (name.equals("allowsListing") || name.equals("listed")) {
+                  field.setAccessible(true);
+                  field.setBoolean(this.serverPlayer, false);
+                  return true;
+               }
+            }
+         }
+      } catch (Throwable ignored) {
+      }
+
+      return false;
+   }
+
+   private static net.minecraft.world.level.GameType configuredGameMode() {
+      String raw = TianBotPlugin.instance == null
+         ? "survival"
+         : TianBotPlugin.instance.getConfig().getString("bot.game-mode", "survival");
+      if (raw == null) {
+         return net.minecraft.world.level.GameType.SURVIVAL;
+      }
+
+      return switch (raw.trim().toLowerCase()) {
+         case "adventure" -> net.minecraft.world.level.GameType.ADVENTURE;
+         case "creative" -> net.minecraft.world.level.GameType.CREATIVE;
+         case "spectator" -> net.minecraft.world.level.GameType.SPECTATOR;
+         default -> net.minecraft.world.level.GameType.SURVIVAL;
+      };
+   }
+
+   /**
+    * 周期性把假人的 PlayerInfo 条目标记为「未列出(listed=false)」。
+    * 关键：Minecraft 里玩家实体只有在 PlayerInfo 里存在才会被客户端渲染，所以不能直接删条目（删了就看不见、打不到）；
+    * 但 listed=false 可以让条目保留（可渲染/可攻击）而不出现在 Tab 列表里。
+    * TAB 等列表管理插件会反复把它标回 listed=true，因此定时重发一次纠正。
+    */
+   private void refreshUnlisted() {
+      try {
+         // 关键：这里必须显式构造 listed=false 的 Entry。
+         // 单参构造 ClientboundPlayerInfoUpdatePacket(Action, ServerPlayer) 内部是 Entry(player, true) —— 恒为“已列出”！
+         // 所以必须用公开的 Entry 全参构造，把 listed 置为 false，客户端才会把假人从 Tab 列表移除，
+         // 同时保留玩家信息条目（实体仍然可渲染、可攻击）。
+         ClientboundPlayerInfoUpdatePacket.Entry entry = new ClientboundPlayerInfoUpdatePacket.Entry(
+            this.serverPlayer.getUUID(),
+            this.serverPlayer.getGameProfile(),
+            false,
+            this.serverPlayer.connection != null ? this.serverPlayer.connection.latency() : 0,
+            this.serverPlayer.gameMode(),
+            this.serverPlayer.getTabListDisplayName(),
+            this.serverPlayer.isModelPartShown(net.minecraft.world.entity.player.PlayerModelPart.HAT),
+            this.serverPlayer.getTabListOrder(),
+            (net.minecraft.network.chat.RemoteChatSession.Data) null
+         );
+         ClientboundPlayerInfoUpdatePacket packet = new ClientboundPlayerInfoUpdatePacket(
+            java.util.EnumSet.of(Action.UPDATE_LISTED), entry
+         );
+         for (ServerPlayer other : this.minecraftServer.getPlayerList().getPlayers()) {
+            if (other != this.serverPlayer) {
+               other.connection.send(packet);
+            }
+         }
+      } catch (Throwable ignored) {
+      }
+   }
+
+   private void tickInvulnerableTime() {      java.lang.reflect.Field field = ENTITY_INVULNERABLE_TIME;
       if (field == null || this.serverPlayer == null) {
          return;
       }
 
       try {
-         int value = field.getInt(this.serverPlayer);
-         if (value > 0) {
-            field.setInt(this.serverPlayer, value - 1);
-         }
+         // 假人常被当作「训练靶」，受击无敌帧会让连续攻击时有时无伤害，
+         // 因此每 tick 直接把 invulnerableTime 清零，保证每次攻击都能造成伤害。
+         field.setInt(this.serverPlayer, 0);
       } catch (Throwable ignored) {
       }
    }
@@ -490,9 +683,12 @@ public class Bot implements BotHandle {
    private void tickPhysics(ScheduledTask task) {
       if (this.serverPlayer != null && !this.serverPlayer.isRemoved() && !this.serverPlayer.isDeadOrDying()) {
          this.actions.tick();
-         try {
-            xyz.ororigin.tianbot.bot.AutoRefill.tick(this);
-         } catch (Throwable ignored) {
+         if (++this.autoRefillTickCounter >= autoRefillIntervalTicks) {
+            this.autoRefillTickCounter = 0;
+            try {
+               xyz.ororigin.tianbot.bot.AutoRefill.tick(this);
+            } catch (Throwable ignored) {
+            }
          }
          if (this.firstPhysicsTick) {
             double x = this.serverPlayer.getX();
@@ -511,6 +707,15 @@ public class Bot implements BotHandle {
          }
 
          this.tickInvulnerableTime();
+
+         if (!this.visible) {
+            if (++this.unlistRefreshCounter >= 20) {
+               this.unlistRefreshCounter = 0;
+               // 双管齐下：从 TAB 内部数据移除（阻止它重新列出）+ 客户端标记为未列出（移除 Tab 显示但保留条目）
+               xyz.ororigin.tianbot.utils.TabCompat.forceRemoveUuid(this.serverPlayer.getUUID());
+               this.refreshUnlisted();
+            }
+         }
 
          if (this.chunkLoaderActive && this.spawnChunkPos != null && --this.loaderGraceTicks <= 0) {
             this.removeSpawnChunkTicket();

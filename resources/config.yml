@@ -2,9 +2,20 @@
 
 # 假人名称前缀
 bot:
-  name-prefix: "[假人]"
+  name-prefix: "[bot]"
   #定期假人数据保存间隔
   auto-save-interval-seconds: 300
+  # 假人游戏模式：survival / adventure / creative / spectator
+  # 注意：creative 与 spectator 在服务端免伤，假人会打不死；要能被攻击请用 survival
+  game-mode: survival
+  # 假人区块加载半径（真实玩家默认跟随服务端 view-distance）
+  # 越小越省内存和磁盘 IO，但假人周围未加载时可能无法放置/交互
+  # 建议：纯挂机 3-4，需要频繁交互 6-8
+  view-distance: 6
+  # 自动补货检查间隔（tick）。1 = 每 tick 检查；调大可减少空手假人的背包扫描开销
+  auto-refill-interval-ticks: 4
+  # 同时在线的假人上限，0 = 不限制（按需设置，防止被刷爆）
+  max-online-bots: 0
   # 管理面板点击调试日志（排查「点了没反应」时开启，稳定后可设为 false）
   gui-debug: true
 
@@ -22,7 +33,8 @@ economy:
   enabled: true
   # 创建一个假人扣除的金币
   create-cost: 100
-  # 假人在线每满 1 小时扣除的金币
+  # 召唤时预扣一次的金额，之后每满 1 小时再预扣同样的金额；下线不退
+  # 余额不足该金额时无法召唤假人
   hourly-cost: 6
   # 计费检查间隔（秒）
   check-period-seconds: 60

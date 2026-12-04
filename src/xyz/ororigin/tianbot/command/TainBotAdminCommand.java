@@ -257,10 +257,12 @@ public final class TainBotAdminCommand {
          : "未接入（当前不扣费），请确认已安装 Vault + 经济插件（如 CMI / Essentials）"));
       if (sender instanceof Player player) {
          sender.sendPlainMessage("你的余额: " + EconomyCompat.balance(player)
-            + "，创建假人需要 " + (long)createCost() + "，在线每小时 " + BotBilling.hourlyCost());
+            + "，创建假人 " + (long)createCost() + " 金币；召唤时预扣 " + (long)BotBilling.hourlyCost()
+            + " 金币，之后每小时预扣 " + (long)BotBilling.hourlyCost() + " 金币（下线不退）");
       } else {
-         sender.sendPlainMessage("创建假人需要 " + (long)createCost() + " 金币，在线每小时 "
-            + BotBilling.hourlyCost() + " 金币");
+         sender.sendPlainMessage("创建假人 " + (long)createCost() + " 金币；召唤时预扣 "
+            + (long)BotBilling.hourlyCost() + " 金币，之后每小时预扣 "
+            + (long)BotBilling.hourlyCost() + " 金币（下线不退）");
       }
 
       return 1;
@@ -333,7 +335,23 @@ public final class TainBotAdminCommand {
 
                   CommandSupport.failure(sender, Lang.t("command.spawn.failed", "player", displayName, "reason", throwable.getMessage()));
                } else {
-                  CommandSupport.success(sender, Lang.t("command.spawn.success", "player", displayName));
+                  Bot spawned = BotManager.getBot(realName).orElse(null);
+                  if (spawned != null && !BotBilling.chargeSpawn(spawned)) {
+                     spawned.logout();
+                     clearOwner(realName);
+                     if (owner != null) {
+                        EconomyCompat.deposit(owner, createCost());
+                     }
+
+                     CommandSupport.failure(sender, "余额不足支付首小时 " + (long)BotBilling.hourlyCost()
+                        + " 金币，已取消召唤并退还创建费用");
+                  } else {
+                     if (spawned != null) {
+                        BotBilling.markOnline(realName);
+                     }
+
+                     CommandSupport.success(sender, Lang.t("command.spawn.success", "player", displayName));
+                  }
                }
             });
             return 1;
